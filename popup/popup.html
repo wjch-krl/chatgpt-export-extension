@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ChatGPT Exporter</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>ChatGPT Exporter</h1>
+        <p id="status">Ready.</p>
+      </header>
+
+      <section class="counts" aria-label="Export progress">
+        <div>
+          <span id="listed">0</span>
+          <label>listed</label>
+        </div>
+        <div>
+          <span id="fetched">0</span>
+          <label>fetched</label>
+        </div>
+        <div>
+          <span id="images">0</span>
+          <label>images</label>
+        </div>
+        <div>
+          <span id="errors">0</span>
+          <label>errors</label>
+        </div>
+      </section>
+
+      <section class="actions">
+        <button id="start" type="button">Start export</button>
+        <button id="cancel" type="button" disabled>Cancel</button>
+        <button id="download" type="button" disabled>Download zip</button>
+      </section>
+
+      <details>
+        <summary>Debug log</summary>
+        <pre id="log"></pre>
+      </details>
+    </main>
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>
+

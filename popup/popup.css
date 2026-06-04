@@ -1,0 +1,108 @@
+:root {
+  color-scheme: light dark;
+  font: 13px/1.4 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+body {
+  margin: 0;
+  min-width: 340px;
+  color: CanvasText;
+  background: Canvas;
+}
+
+main {
+  display: grid;
+  gap: 14px;
+  padding: 14px;
+}
+
+h1 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+p {
+  margin: 0;
+  color: color-mix(in srgb, CanvasText 72%, Canvas);
+}
+
+.counts {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.counts div {
+  border: 1px solid color-mix(in srgb, CanvasText 18%, Canvas);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.counts span {
+  display: block;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.counts label {
+  display: block;
+  color: color-mix(in srgb, CanvasText 64%, Canvas);
+  font-size: 11px;
+}
+
+.actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+button {
+  min-height: 34px;
+  border: 1px solid color-mix(in srgb, CanvasText 18%, Canvas);
+  border-radius: 8px;
+  padding: 0 10px;
+  color: CanvasText;
+  background: color-mix(in srgb, CanvasText 6%, Canvas);
+  font: inherit;
+  font-weight: 600;
+}
+
+button:first-child,
+#download {
+  color: white;
+  border-color: #176b43;
+  background: #176b43;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+#download {
+  grid-column: span 2;
+}
+
+details {
+  border-top: 1px solid color-mix(in srgb, CanvasText 14%, Canvas);
+  padding-top: 10px;
+}
+
+summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+pre {
+  box-sizing: border-box;
+  max-height: 180px;
+  overflow: auto;
+  margin: 10px 0 0;
+  border-radius: 8px;
+  padding: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: color-mix(in srgb, CanvasText 7%, Canvas);
+}
+

@@ -1,0 +1,73 @@
+{
+  "id": "conv_test_001",
+  "conversation_id": "conv_test_001",
+  "title": "Sanitized image conversation",
+  "create_time": 1770000000.25,
+  "update_time": 1770000100.5,
+  "current_node": "assistant_001",
+  "default_model_slug": "auto",
+  "is_archived": false,
+  "is_do_not_remember": false,
+  "mapping": {
+    "client-created-root": {
+      "id": "client-created-root",
+      "message": null,
+      "parent": null
+    },
+    "user_001": {
+      "id": "user_001",
+      "message": {
+        "id": "msg_user_001",
+        "author": {
+          "role": "user",
+          "name": null
+        },
+        "create_time": 1770000000.25,
+        "content": {
+          "content_type": "multimodal_text",
+          "parts": [
+            "What is in this image?"
+          ]
+        },
+        "metadata": {
+          "attachments": [
+            {
+              "id": "file_test_image_001",
+              "name": "example.png",
+              "mime_type": "image/png",
+              "size": 4,
+              "width": 1,
+              "height": 1
+            }
+          ]
+        }
+      },
+      "parent": "client-created-root"
+    },
+    "assistant_001": {
+      "id": "assistant_001",
+      "message": {
+        "id": "msg_assistant_001",
+        "author": {
+          "role": "assistant",
+          "name": null
+        },
+        "create_time": 1770000100.5,
+        "content": {
+          "content_type": "text",
+          "parts": [
+            "It is a sanitized test image."
+          ]
+        },
+        "metadata": {
+          "model_slug": "auto",
+          "serialization_metadata": {
+            "custom_symbol_offsets": []
+          }
+        }
+      },
+      "parent": "user_001"
+    }
+  }
+}
+

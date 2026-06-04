@@ -1,0 +1,7 @@
+.DS_Store
+example_export/
+*.zip
+dist/
+coverage/
+node_modules/
+
