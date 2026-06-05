@@ -160,14 +160,18 @@
 
     const defaultContext = { name: "default", accountId: null, headerName: null, queryName: null };
     const fallbackContexts = createRequestContexts(accountIds).filter((context) => context.name !== "default");
-    const sources = [
-      { name: "active:is_archived=false", params: "&is_archived=false" },
+    const primarySources = [
+      { name: "main", params: "" },
       { name: "archived:is_archived=true", params: "&is_archived=true" }
+    ];
+    const fallbackSources = [
+      { name: "active:is_archived=false", params: "&is_archived=false" },
+      ...primarySources
     ];
     const byId = new Map();
     let firstError = null;
 
-    await listFromContext(defaultContext, sources, byId, (error) => {
+    await listFromContext(defaultContext, primarySources, byId, (error) => {
       firstError ??= error;
     });
 
@@ -176,7 +180,7 @@
     } else {
       log("Default conversation listing returned no items; trying account listing probes.");
       for (const context of fallbackContexts) {
-        await listFromContext(context, sources, byId, (error) => {
+        await listFromContext(context, fallbackSources, byId, (error) => {
           firstError ??= error;
         });
         if (byId.size > 0) {
@@ -228,7 +232,8 @@
 
         const items = extractListItems(page).map((item) => ({
           ...item,
-          __accountId: context.accountId
+          __accountId: context.accountId,
+          __listSource: `${context.name}/${source.name}`
         }));
         for (const item of items) {
           const id = item.id ?? item.conversation_id;
