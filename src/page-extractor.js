@@ -28,7 +28,13 @@
       running = true;
       canceled = false;
       runExport()
-        .catch((error) => sendError({ phase: "fatal", message: error.message }))
+        .catch((error) => {
+          if (error?.message === "Export canceled.") {
+            send("CANCELED", {});
+            return;
+          }
+          send("FATAL", { error: { phase: "fatal", message: error.message } });
+        })
         .finally(() => {
           running = false;
         });
@@ -38,6 +44,11 @@
   async function runExport() {
     log("Listing available conversations...");
     const summaries = await listAllConversations();
+    if (summaries.length === 0) {
+      throw new Error(
+        "No conversations found. Tried default and discovered account scopes; check the debug log and reload ChatGPT before retrying."
+      );
+    }
     progress("Conversation listing complete.", { listed: summaries.length });
 
     const detailQueue = summaries.filter((summary) => !isClearlyCustomGptConversation(summary));
@@ -46,18 +57,31 @@
     }
 
     const imageTasks = [];
+    let fetchedConversationCount = 0;
     await runPool(detailQueue, DETAIL_CONCURRENCY, async (summary, index) => {
       stopIfCanceled();
       const id = summary.id ?? summary.conversation_id;
       try {
-        const detail = await fetchConversationDetail(id);
+        const detail = await fetchConversationDetail(id, summary.__accountId, summary.__accountIds);
         send("CONVERSATION", { conversation: detail ?? summary });
+        fetchedConversationCount += 1;
         progress(`Fetched conversation ${index + 1}/${detailQueue.length}.`, { fetched: index + 1 });
         imageTasks.push(...collectImageTasks(detail ?? summary));
       } catch (error) {
-        sendError({ phase: "conversation", id, message: error.message });
+        if (summary.mapping) {
+          send("CONVERSATION", { conversation: summary });
+          fetchedConversationCount += 1;
+          imageTasks.push(...collectImageTasks(summary));
+          sendError({ phase: "conversation-detail", id, message: `Used listing fallback after detail fetch failed: ${error.message}` });
+        } else {
+          sendError({ phase: "conversation", id, message: error.message });
+        }
       }
     });
+
+    if (detailQueue.length > 0 && fetchedConversationCount === 0) {
+      throw new Error("Found conversation IDs, but every detail request failed. Check the debug log for endpoint or workspace-scope errors.");
+    }
 
     progress("Downloading image assets...", {});
     const uniqueImageTasks = dedupeImageTasks(imageTasks);
@@ -78,67 +102,251 @@
     send("DONE", {});
   }
 
+  async function discoverAccountIds() {
+    const ids = new Set();
+
+    collectAccountIdsFromStorage(localStorage, ids);
+    collectAccountIdsFromStorage(sessionStorage, ids);
+    collectAccountIdsFromDocument(ids);
+
+    for (const endpoint of [
+      "/backend-api/accounts/check",
+      "/backend-api/accounts/check/v4-2025-04-10",
+      "/backend-api/accounts/check/v4-2024-10-01"
+    ]) {
+      try {
+        const data = await fetchJson(endpoint);
+        collectAccountIdsDeep(data, ids);
+      } catch (error) {
+        log(`Account discovery endpoint failed (${endpoint}): ${error.message}`);
+      }
+    }
+
+    return [...ids].filter(isLikelyAccountId);
+  }
+
   async function listAllConversations() {
+    const accountIds = await discoverAccountIds();
+    if (accountIds.length) {
+      log(`Discovered ${accountIds.length} account scope candidate(s).`);
+    } else {
+      log("No account scope candidates discovered; trying default scope only.");
+    }
+
+    const requestContexts = [
+      { name: "default", accountId: null },
+      ...accountIds.map((accountId, index) => ({
+        name: `account:${index + 1}`,
+        accountId
+      }))
+    ];
     const sources = [
+      { name: "active:is_archived=false", params: "&is_archived=false" },
       { name: "main", params: "" },
-      { name: "archived:is_archived", params: "&is_archived=true" },
-      { name: "archived:archived", params: "&archived=true" }
+      { name: "archived:is_archived=true", params: "&is_archived=true" },
+      { name: "archived:archived=true", params: "&archived=true" }
     ];
     const byId = new Map();
+    let firstError = null;
 
-    for (const source of sources) {
-      let offset = 0;
-      let sourceCount = 0;
-      for (;;) {
-        stopIfCanceled();
-        const url = `/backend-api/conversations?offset=${offset}&limit=${LIST_LIMIT}&order=updated${source.params}`;
-        let page;
-        try {
-          page = await fetchJson(url);
-        } catch (error) {
-          if (source.name === "main") {
-            throw error;
+    for (const context of requestContexts) {
+      for (const source of sources) {
+        let offset = 0;
+        let sourceCount = 0;
+        for (;;) {
+          stopIfCanceled();
+          const url = `/backend-api/conversations?offset=${offset}&limit=${LIST_LIMIT}&order=updated${source.params}`;
+          let page;
+          try {
+            page = await fetchJson(url, context);
+          } catch (error) {
+            firstError ??= error;
+            log(`Listing source failed (${context.name}/${source.name}): ${error.message}`);
+            break;
           }
-          log(`Optional listing source failed (${source.name}): ${error.message}`);
-          break;
-        }
 
-        const items = extractListItems(page);
-        for (const item of items) {
-          const id = item.id ?? item.conversation_id;
-          if (id) {
-            byId.set(id, item);
+          const items = extractListItems(page).map((item) => ({
+            ...item,
+            __accountId: context.accountId
+          }));
+          for (const item of items) {
+            const id = item.id ?? item.conversation_id;
+            if (id) {
+              byId.set(id, item);
+            }
           }
-        }
 
-        sourceCount += items.length;
-        progress(`Listed ${byId.size} unique conversation(s).`, { listed: byId.size });
-        if (!hasNextPage(page, items, offset)) {
-          break;
+          sourceCount += items.length;
+          progress(`Listed ${byId.size} unique conversation(s).`, { listed: byId.size });
+          if (!hasNextPage(page, items, offset)) {
+            break;
+          }
+          offset += items.length || LIST_LIMIT;
         }
-        offset += items.length || LIST_LIMIT;
+        log(`Listing source ${context.name}/${source.name}: ${sourceCount} item(s).`);
       }
-      log(`Listing source ${source.name}: ${sourceCount} item(s).`);
+    }
+
+    if (byId.size === 0) {
+      const sidebarItems = collectSidebarConversationSummaries().map((item) => ({
+        ...item,
+        __accountId: accountIds[0] ?? null,
+        __accountIds: accountIds
+      }));
+      for (const item of sidebarItems) {
+        const id = item.id ?? item.conversation_id;
+        if (id) {
+          byId.set(id, item);
+        }
+      }
+      if (sidebarItems.length) {
+        log(`Fallback sidebar scan found ${sidebarItems.length} visible conversation link(s).`);
+      }
+    }
+
+    if (byId.size === 0 && firstError) {
+      log(`First listing error was: ${firstError.message}`);
     }
 
     return [...byId.values()];
   }
 
-  async function fetchConversationDetail(id) {
+  async function fetchConversationDetail(id, accountId = null, fallbackAccountIds = []) {
     if (!id) {
       throw new Error("Conversation has no id.");
     }
 
-    const detail = await fetchJson(`/backend-api/conversation/${encodeURIComponent(id)}`);
-    return detail?.mapping ? detail : detail?.conversation ?? detail;
+    const contexts = uniqueValues([
+      accountId,
+      ...fallbackAccountIds,
+      null
+    ]).map((candidate) => ({ accountId: candidate }));
+    let lastError = null;
+
+    for (const context of contexts) {
+      try {
+        const detail = await fetchJson(`/backend-api/conversation/${encodeURIComponent(id)}`, context);
+        return detail?.mapping ? detail : detail?.conversation ?? detail;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+
+    throw lastError ?? new Error(`Unable to fetch conversation ${id}`);
   }
 
-  async function fetchJson(url) {
+  function collectSidebarConversationSummaries() {
+    const summaries = [];
+    const seen = new Set();
+
+    for (const anchor of document.querySelectorAll("a[href]")) {
+      const url = new URL(anchor.href, window.location.href);
+      const id = conversationIdFromPath(url.pathname);
+      if (!id || seen.has(id)) {
+        continue;
+      }
+
+      seen.add(id);
+      summaries.push({
+        id,
+        conversation_id: id,
+        title: anchor.textContent?.trim() || "New chat"
+      });
+    }
+
+    return summaries;
+  }
+
+  function conversationIdFromPath(pathname) {
+    const patterns = [
+      /\/c\/([a-f0-9-]{20,}|[A-Za-z0-9_-]{20,})/i,
+      /\/g\/[^/]+\/c\/([a-f0-9-]{20,}|[A-Za-z0-9_-]{20,})/i
+    ];
+
+    for (const pattern of patterns) {
+      const match = pathname.match(pattern);
+      if (match) {
+        return match[1];
+      }
+    }
+
+    return null;
+  }
+
+  function collectAccountIdsFromStorage(storage, ids) {
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      collectAccountIdsFromText(key, ids);
+      collectAccountIdsFromText(storage.getItem(key), ids);
+    }
+  }
+
+  function collectAccountIdsFromDocument(ids) {
+    for (const script of document.querySelectorAll("script")) {
+      const text = script.textContent;
+      if (text && /account|workspace|org/i.test(text)) {
+        collectAccountIdsFromText(text.slice(0, 250000), ids);
+      }
+    }
+  }
+
+  function collectAccountIdsDeep(value, ids, depth = 0) {
+    if (depth > 8 || value == null) {
+      return;
+    }
+
+    if (typeof value === "string") {
+      collectAccountIdsFromText(value, ids);
+      return;
+    }
+
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        collectAccountIdsDeep(item, ids, depth + 1);
+      }
+      return;
+    }
+
+    if (typeof value === "object") {
+      for (const [key, nested] of Object.entries(value)) {
+        collectAccountIdsFromText(key, ids);
+        collectAccountIdsDeep(nested, ids, depth + 1);
+      }
+    }
+  }
+
+  function collectAccountIdsFromText(text, ids) {
+    if (!text) {
+      return;
+    }
+
+    const matches = String(text).match(/\b(?:account|org|workspace|team)-[A-Za-z0-9_-]{8,}\b/g) ?? [];
+    for (const match of matches) {
+      ids.add(match);
+    }
+  }
+
+  function isLikelyAccountId(id) {
+    return /^(account|org|workspace|team)-[A-Za-z0-9_-]{8,}$/.test(id);
+  }
+
+  function uniqueValues(values) {
+    const seen = new Set();
+    const unique = [];
+    for (const value of values) {
+      const key = value ?? "";
+      if (!seen.has(key)) {
+        seen.add(key);
+        unique.push(value);
+      }
+    }
+    return unique;
+  }
+
+  async function fetchJson(url, context = {}) {
     const response = await retryFetch(url, {
       credentials: "include",
-      headers: {
-        accept: "application/json"
-      }
+      headers: requestHeaders(context)
     });
 
     if (!response.ok) {
@@ -146,6 +354,18 @@
     }
 
     return response.json();
+  }
+
+  function requestHeaders(context = {}) {
+    const headers = {
+      accept: "application/json"
+    };
+
+    if (context.accountId) {
+      headers["chatgpt-account-id"] = context.accountId;
+    }
+
+    return headers;
   }
 
   async function retryFetch(url, init) {
@@ -423,4 +643,3 @@
     return `image_${hash}.${extension}`;
   }
 })();
-

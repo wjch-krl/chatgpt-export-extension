@@ -10,6 +10,8 @@ A personal Chrome extension that exports available ChatGPT conversations into a 
 4. Select this repository folder.
 5. Open `https://chatgpt.com` or `https://chat.openai.com` and make sure you are logged in.
 
+After changing extension files, click **Reload** on the extension in `chrome://extensions`, then reload the ChatGPT tab before running another export.
+
 ## Use
 
 1. Click the extension icon while the active tab is ChatGPT.
@@ -47,9 +49,9 @@ The validator checks the uncompressed zip, parses `conversations.json`, and repo
 - This is a personal-use recovery tool.
 - It uses your existing logged-in ChatGPT browser session. It does not ask for or store credentials.
 - It starts from private ChatGPT web API endpoint patterns under `/backend-api`. Those endpoints can change.
+- Business/workspace accounts are probed with discovered account scope headers. If the debug log says `0 unique conversation(s)`, reload the ChatGPT tab after reloading the extension and try again.
 - Conversation details are fetched separately so `mapping`, branches, metadata, and attachments are preserved when available.
 - Archived listing candidates are attempted and deduped with normal listings.
 - Custom GPT conversations are skipped only when the API exposes clear GPT/Gizmo identifiers; ambiguous records are included.
 - Image downloads are best effort. PDFs and other non-image files remain as metadata references in `conversations.json`.
 - The zip writer stores files uncompressed to avoid a build step or third-party dependency.
-

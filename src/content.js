@@ -129,6 +129,16 @@
       case "ERROR":
         addError(message.error);
         break;
+      case "FATAL":
+        addError(message.error);
+        setState({
+          status: "error",
+          message: message.error?.message ?? "Export failed.",
+          counts: countBuilder(),
+          canDownload: false,
+          fileName: null
+        });
+        break;
       case "DONE":
         await finishExport();
         break;
@@ -299,4 +309,3 @@
     };
   }
 })();
-
