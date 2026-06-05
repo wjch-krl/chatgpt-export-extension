@@ -14,6 +14,7 @@
   let canceled = false;
   let running = false;
   let accessTokenPromise = null;
+  let workingDetailProbe = null;
 
   window.addEventListener("message", (event) => {
     if (event.source !== window || event.data?.channel !== CONTENT_TO_PAGE) {
@@ -136,51 +137,31 @@
       log("No account scope candidates discovered; trying default scope only.");
     }
 
-    const requestContexts = createRequestContexts(accountIds);
+    const defaultContext = { name: "default", accountId: null, headerName: null, queryName: null };
+    const fallbackContexts = createRequestContexts(accountIds).filter((context) => context.name !== "default");
     const sources = [
       { name: "active:is_archived=false", params: "&is_archived=false" },
-      { name: "main", params: "" },
-      { name: "archived:is_archived=true", params: "&is_archived=true" },
-      { name: "archived:archived=true", params: "&archived=true" }
+      { name: "archived:is_archived=true", params: "&is_archived=true" }
     ];
     const byId = new Map();
     let firstError = null;
 
-    for (const context of requestContexts) {
-      for (const source of sources) {
-        let offset = 0;
-        let sourceCount = 0;
-        for (;;) {
-          stopIfCanceled();
-          const url = conversationListUrl(context, offset, source.params);
-          let page;
-          try {
-            page = await fetchJson(url, context);
-          } catch (error) {
-            firstError ??= error;
-            log(`Listing source failed (${context.name}/${source.name}): ${error.message}`);
-            break;
-          }
+    await listFromContext(defaultContext, sources, byId, (error) => {
+      firstError ??= error;
+    });
 
-          const items = extractListItems(page).map((item) => ({
-            ...item,
-            __accountId: context.accountId
-          }));
-          for (const item of items) {
-            const id = item.id ?? item.conversation_id;
-            if (id) {
-              byId.set(id, item);
-            }
-          }
-
-          sourceCount += items.length;
-          progress(`Listed ${byId.size} unique conversation(s).`, { listed: byId.size });
-          if (!hasNextPage(page, items, offset)) {
-            break;
-          }
-          offset += items.length || LIST_LIMIT;
+    if (byId.size > 0) {
+      log("Default conversation listing returned items; skipping account listing probes.");
+    } else {
+      log("Default conversation listing returned no items; trying account listing probes.");
+      for (const context of fallbackContexts) {
+        await listFromContext(context, sources, byId, (error) => {
+          firstError ??= error;
+        });
+        if (byId.size > 0) {
+          log(`Account listing probe worked via ${context.name}; skipping remaining listing probes.`);
+          break;
         }
-        log(`Listing source ${context.name}/${source.name}: ${sourceCount} item(s).`);
       }
     }
 
@@ -208,6 +189,44 @@
     return [...byId.values()];
   }
 
+  async function listFromContext(context, sources, byId, onError) {
+    for (const source of sources) {
+      let offset = 0;
+      let sourceCount = 0;
+      for (;;) {
+        stopIfCanceled();
+        const url = conversationListUrl(context, offset, source.params);
+        let page;
+        try {
+          page = await fetchJson(url, context);
+        } catch (error) {
+          onError(error);
+          log(`Listing source failed (${context.name}/${source.name}): ${error.message}`);
+          break;
+        }
+
+        const items = extractListItems(page).map((item) => ({
+          ...item,
+          __accountId: context.accountId
+        }));
+        for (const item of items) {
+          const id = item.id ?? item.conversation_id;
+          if (id) {
+            byId.set(id, item);
+          }
+        }
+
+        sourceCount += items.length;
+        progress(`Listed ${byId.size} unique conversation(s).`, { listed: byId.size });
+        if (!hasNextPage(page, items, offset)) {
+          break;
+        }
+        offset += items.length || LIST_LIMIT;
+      }
+      log(`Listing source ${context.name}/${source.name}: ${sourceCount} item(s).`);
+    }
+  }
+
   async function fetchConversationDetail(id, accountId = null, fallbackAccountIds = []) {
     if (!id) {
       throw new Error("Conversation has no id.");
@@ -226,12 +245,26 @@
     let lastError = null;
     let attemptCount = 0;
 
+    if (workingDetailProbe) {
+      try {
+        const detail = await fetchJson(workingDetailProbe.urlFor(id), workingDetailProbe.context);
+        return detail?.mapping ? detail : detail?.conversation ?? detail;
+      } catch (error) {
+        lastError = error;
+        workingDetailProbe = null;
+      }
+    }
+
     for (const context of contexts) {
       for (const url of urls) {
         attemptCount += 1;
         try {
           const detail = await fetchJson(url, context);
           log(`Conversation detail worked via ${context.name}/${describeDetailUrl(url)}.`);
+          workingDetailProbe = {
+            context,
+            urlFor: detailUrlTemplate(url)
+          };
           return detail?.mapping ? detail : detail?.conversation ?? detail;
         } catch (error) {
           lastError = error;
@@ -315,6 +348,22 @@
       return url.includes("/conversations/") ? "accounts/conversations/:id" : "accounts/conversation/:id";
     }
     return url.includes("/conversations/") ? "conversations/:id" : "conversation/:id";
+  }
+
+  function detailUrlTemplate(url) {
+    const accountMatch = url.match(/^(\/backend-api\/accounts\/[^/]+\/conversations?\/)([^/?]+)$/);
+    if (accountMatch) {
+      const prefix = accountMatch[1];
+      return (id) => `${prefix}${encodeURIComponent(id)}`;
+    }
+
+    const rootMatch = url.match(/^(\/backend-api\/conversations?\/)([^/?]+)$/);
+    if (rootMatch) {
+      const prefix = rootMatch[1];
+      return (id) => `${prefix}${encodeURIComponent(id)}`;
+    }
+
+    return (id) => `/backend-api/conversation/${encodeURIComponent(id)}`;
   }
 
   function collectSidebarConversationSummaries() {
