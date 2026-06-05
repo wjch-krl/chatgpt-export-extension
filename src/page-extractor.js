@@ -59,6 +59,7 @@
     }
 
     const imageTasks = [];
+    const detailFailures = [];
     let fetchedConversationCount = 0;
     await runPool(detailQueue, DETAIL_CONCURRENCY, async (summary, index) => {
       stopIfCanceled();
@@ -74,9 +75,17 @@
           send("CONVERSATION", { conversation: summary });
           fetchedConversationCount += 1;
           imageTasks.push(...collectImageTasks(summary));
-          sendError({ phase: "conversation-detail", id, message: `Used listing fallback after detail fetch failed: ${error.message}` });
+          detailFailures.push({
+            id,
+            title: summary.title ?? null,
+            message: `Used listing fallback after detail fetch failed: ${error.message}`
+          });
         } else {
-          sendError({ phase: "conversation", id, message: error.message });
+          detailFailures.push({
+            id,
+            title: summary.title ?? null,
+            message: error.message
+          });
         }
       }
     });
@@ -85,8 +94,13 @@
       throw new Error("Found conversation IDs, but every detail request failed. Check the debug log for endpoint or workspace-scope errors.");
     }
 
-    progress("Downloading image assets...", {});
+    if (detailFailures.length) {
+      sendAggregatedError("conversation", detailFailures, `Could not fetch ${detailFailures.length} conversation detail record(s).`);
+    }
+
     const uniqueImageTasks = dedupeImageTasks(imageTasks);
+    progress(`Downloading ${uniqueImageTasks.length} uploaded image asset(s)...`, {});
+    const imageFailures = [];
     await runPool(uniqueImageTasks, IMAGE_CONCURRENCY, async (task, index) => {
       stopIfCanceled();
       try {
@@ -96,9 +110,16 @@
         }
         progress(`Checked image ${index + 1}/${uniqueImageTasks.length}.`, { imagesChecked: index + 1 });
       } catch (error) {
-        sendError({ phase: "image", id: task.fileId ?? task.url ?? null, message: error.message });
+        imageFailures.push({
+          id: task.fileId ?? task.urls?.[0] ?? null,
+          message: error.message
+        });
       }
     });
+
+    if (imageFailures.length) {
+      sendAggregatedError("image", imageFailures, `Could not download ${imageFailures.length} uploaded image asset(s).`);
+    }
 
     stopIfCanceled();
     send("DONE", {});
@@ -631,13 +652,6 @@
           }
         }
       }
-
-      const references = message?.metadata?.content_references;
-      if (Array.isArray(references)) {
-        for (const reference of references) {
-          tasks.push(...contentReferenceImageTasks(reference));
-        }
-      }
     }
 
     return tasks;
@@ -655,30 +669,6 @@
       urls.push(`/backend-api/files/${encodeURIComponent(attachment.id)}/content`);
     }
     return urls;
-  }
-
-  function contentReferenceImageTasks(reference) {
-    const tasks = [];
-    const images = Array.isArray(reference?.images) ? reference.images : [];
-
-    for (const image of images) {
-      const result = image?.image_result;
-      const url = result?.content_url ?? result?.original_content_url ?? result?.thumbnail_url;
-      if (!url) {
-        continue;
-      }
-
-      const hash = stableHash(url);
-      const mimeType = guessMimeFromUrl(url) ?? "image/jpeg";
-      tasks.push({
-        fileId: `file_exported_${hash}`,
-        fileName: imageNameFromUrl(url, hash, mimeType),
-        mimeType,
-        urls: [url]
-      });
-    }
-
-    return tasks;
   }
 
   function dedupeImageTasks(tasks) {
@@ -779,6 +769,20 @@
     send("ERROR", { error });
   }
 
+  function sendAggregatedError(phase, failures, message) {
+    const sample = failures.slice(0, 12);
+    const summary = `${message} First ${sample.length}: ${sample
+      .map((failure) => `${failure.id ?? "unknown"}${failure.title ? ` (${failure.title})` : ""}`)
+      .join(", ")}`;
+    log(summary);
+    sendError({
+      phase,
+      count: failures.length,
+      failures,
+      message
+    });
+  }
+
   function send(type, payload, transfer) {
     window.postMessage({ channel: PAGE_TO_CONTENT, type, ...payload }, window.location.origin, transfer);
   }
@@ -793,43 +797,4 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  function stableHash(value) {
-    let hash = 2166136261;
-    for (let index = 0; index < value.length; index += 1) {
-      hash ^= value.charCodeAt(index);
-      hash = Math.imul(hash, 16777619);
-    }
-    return (hash >>> 0).toString(16).padStart(8, "0");
-  }
-
-  function guessMimeFromUrl(url) {
-    const cleanUrl = url.split("?")[0].toLowerCase();
-    if (cleanUrl.endsWith(".png")) {
-      return "image/png";
-    }
-    if (cleanUrl.endsWith(".webp")) {
-      return "image/webp";
-    }
-    if (cleanUrl.endsWith(".gif")) {
-      return "image/gif";
-    }
-    if (cleanUrl.endsWith(".jpg") || cleanUrl.endsWith(".jpeg")) {
-      return "image/jpeg";
-    }
-    return null;
-  }
-
-  function imageNameFromUrl(url, hash, mimeType) {
-    try {
-      const name = new URL(url, window.location.href).pathname.split("/").filter(Boolean).pop();
-      if (name && /\.[a-z0-9]{2,5}$/i.test(name)) {
-        return name;
-      }
-    } catch (_error) {
-      // Fall through to generated name.
-    }
-
-    const extension = mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
-    return `image_${hash}.${extension}`;
-  }
 })();
