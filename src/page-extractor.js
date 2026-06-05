@@ -13,6 +13,7 @@
 
   let canceled = false;
   let running = false;
+  let accessTokenPromise = null;
 
   window.addEventListener("message", (event) => {
     if (event.source !== window || event.data?.channel !== CONTENT_TO_PAGE) {
@@ -108,6 +109,7 @@
     collectAccountIdsFromStorage(localStorage, ids);
     collectAccountIdsFromStorage(sessionStorage, ids);
     collectAccountIdsFromDocument(ids);
+    await discoverAccessToken();
 
     for (const endpoint of [
       "/backend-api/accounts/check",
@@ -129,17 +131,12 @@
     const accountIds = await discoverAccountIds();
     if (accountIds.length) {
       log(`Discovered ${accountIds.length} account scope candidate(s).`);
+      accountIds.forEach((accountId, index) => log(`Scope candidate ${index + 1}: ${redactId(accountId)}`));
     } else {
       log("No account scope candidates discovered; trying default scope only.");
     }
 
-    const requestContexts = [
-      { name: "default", accountId: null },
-      ...accountIds.map((accountId, index) => ({
-        name: `account:${index + 1}`,
-        accountId
-      }))
-    ];
+    const requestContexts = createRequestContexts(accountIds);
     const sources = [
       { name: "active:is_archived=false", params: "&is_archived=false" },
       { name: "main", params: "" },
@@ -155,7 +152,7 @@
         let sourceCount = 0;
         for (;;) {
           stopIfCanceled();
-          const url = `/backend-api/conversations?offset=${offset}&limit=${LIST_LIMIT}&order=updated${source.params}`;
+          const url = conversationListUrl(context, offset, source.params);
           let page;
           try {
             page = await fetchJson(url, context);
@@ -216,23 +213,108 @@
       throw new Error("Conversation has no id.");
     }
 
-    const contexts = uniqueValues([
+    const accountIds = uniqueValues([
       accountId,
       ...fallbackAccountIds,
       null
-    ]).map((candidate) => ({ accountId: candidate }));
+    ]);
+    const contexts = createRequestContexts(accountIds.filter(Boolean));
+    if (!accountIds.some((candidate) => candidate == null)) {
+      contexts.unshift({ name: "default", accountId: null, headerName: null, queryName: null });
+    }
+    const urls = conversationDetailUrls(id, accountIds.filter(Boolean));
     let lastError = null;
+    let attemptCount = 0;
 
     for (const context of contexts) {
-      try {
-        const detail = await fetchJson(`/backend-api/conversation/${encodeURIComponent(id)}`, context);
-        return detail?.mapping ? detail : detail?.conversation ?? detail;
-      } catch (error) {
-        lastError = error;
+      for (const url of urls) {
+        attemptCount += 1;
+        try {
+          const detail = await fetchJson(url, context);
+          log(`Conversation detail worked via ${context.name}/${describeDetailUrl(url)}.`);
+          return detail?.mapping ? detail : detail?.conversation ?? detail;
+        } catch (error) {
+          lastError = error;
+        }
       }
     }
 
-    throw lastError ?? new Error(`Unable to fetch conversation ${id}`);
+    throw new Error(`${lastError?.message ?? `Unable to fetch conversation ${id}`} after ${attemptCount} detail attempt(s)`);
+  }
+
+  function createRequestContexts(accountIds) {
+    const contexts = [{ name: "default", accountId: null, headerName: null, queryName: null }];
+    const headerNames = [
+      "chatgpt-account-id",
+      "x-chatgpt-account-id",
+      "openai-account-id",
+      "x-openai-account-id"
+    ];
+    const queryNames = [
+      "account_id",
+      "current_account_id"
+    ];
+
+    accountIds.forEach((accountId, accountIndex) => {
+      headerNames.forEach((headerName) => {
+        contexts.push({
+          name: `account:${accountIndex + 1}/header:${headerName}`,
+          accountId,
+          headerName,
+          queryName: null
+        });
+      });
+      queryNames.forEach((queryName) => {
+        contexts.push({
+          name: `account:${accountIndex + 1}/query:${queryName}`,
+          accountId,
+          headerName: null,
+          queryName
+        });
+      });
+      contexts.push({
+        name: `account:${accountIndex + 1}/path`,
+        accountId,
+        headerName: null,
+        queryName: null,
+        pathScoped: true
+      });
+    });
+
+    return contexts;
+  }
+
+  function conversationListUrl(context, offset, sourceParams) {
+    if (context.accountId && context.pathScoped) {
+      return `/backend-api/accounts/${encodeURIComponent(context.accountId)}/conversations?offset=${offset}&limit=${LIST_LIMIT}&order=updated${sourceParams}`;
+    }
+
+    return `/backend-api/conversations?offset=${offset}&limit=${LIST_LIMIT}&order=updated${sourceParams}`;
+  }
+
+  function conversationDetailUrls(id, accountIds) {
+    const encodedId = encodeURIComponent(id);
+    const urls = [
+      `/backend-api/conversation/${encodedId}`,
+      `/backend-api/conversations/${encodedId}`
+    ];
+
+    for (const accountId of accountIds) {
+      const encodedAccountId = encodeURIComponent(accountId);
+      urls.push(
+        `/backend-api/accounts/${encodedAccountId}/conversation/${encodedId}`,
+        `/backend-api/accounts/${encodedAccountId}/conversations/${encodedId}`
+      );
+    }
+
+    return uniqueValues(urls);
+  }
+
+  function describeDetailUrl(url) {
+    if (url.includes("/backend-api/accounts/")) {
+      return url.includes("/conversations/") ? "accounts/conversations/:id" : "accounts/conversation/:id";
+    }
+    return url.includes("/conversations/") ? "conversations/:id" : "conversation/:id";
   }
 
   function collectSidebarConversationSummaries() {
@@ -344,28 +426,87 @@
   }
 
   async function fetchJson(url, context = {}) {
-    const response = await retryFetch(url, {
+    const scopedUrl = withContextQuery(url, context);
+    const accessToken = await discoverAccessToken();
+    const response = await retryFetch(scopedUrl, {
       credentials: "include",
-      headers: requestHeaders(context)
+      headers: requestHeaders(context, accessToken)
     });
 
     if (!response.ok) {
-      throw new Error(`${response.status} ${response.statusText} for ${url}`);
+      throw new Error(`${response.status} ${response.statusText} for ${redactUrl(scopedUrl)}`);
     }
 
     return response.json();
   }
 
-  function requestHeaders(context = {}) {
+  async function discoverAccessToken() {
+    if (!accessTokenPromise) {
+      accessTokenPromise = (async () => {
+        try {
+          const response = await retryFetch("/api/auth/session", {
+            credentials: "include",
+            headers: {
+              accept: "application/json"
+            }
+          });
+          if (!response.ok) {
+            log(`Auth session probe failed: ${response.status} ${response.statusText}`);
+            return null;
+          }
+
+          const session = await response.json();
+          const token = session?.accessToken ?? session?.access_token ?? null;
+          if (token) {
+            log("Discovered ChatGPT API access token from session.");
+          } else {
+            log("Auth session probe did not return an access token.");
+          }
+          return token;
+        } catch (error) {
+          log(`Auth session probe failed: ${error.message}`);
+          return null;
+        }
+      })();
+    }
+
+    return accessTokenPromise;
+  }
+
+  function requestHeaders(context = {}, accessToken = null) {
     const headers = {
       accept: "application/json"
     };
 
-    if (context.accountId) {
-      headers["chatgpt-account-id"] = context.accountId;
+    if (accessToken) {
+      headers.authorization = `Bearer ${accessToken}`;
+    }
+
+    if (context.accountId && context.headerName) {
+      headers[context.headerName] = context.accountId;
     }
 
     return headers;
+  }
+
+  function withContextQuery(url, context = {}) {
+    if (!context.accountId || !context.queryName) {
+      return url;
+    }
+
+    const separator = url.includes("?") ? "&" : "?";
+    return `${url}${separator}${encodeURIComponent(context.queryName)}=${encodeURIComponent(context.accountId)}`;
+  }
+
+  function redactId(id) {
+    if (!id || id.length <= 12) {
+      return String(id);
+    }
+    return `${id.slice(0, 8)}...${id.slice(-4)}`;
+  }
+
+  function redactUrl(url) {
+    return String(url).replace(/\b(?:account|org|workspace|team)-[A-Za-z0-9_-]{8,}\b/g, (match) => redactId(match));
   }
 
   async function retryFetch(url, init) {
