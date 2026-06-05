@@ -158,35 +158,31 @@
       log("No account scope candidates discovered; trying default scope only.");
     }
 
-    const defaultContext = { name: "default", accountId: null, headerName: null, queryName: null };
-    const fallbackContexts = createRequestContexts(accountIds).filter((context) => context.name !== "default");
+    const listingContexts = createListingContexts(accountIds);
     const primarySources = [
       { name: "main", params: "" },
       { name: "archived:is_archived=true", params: "&is_archived=true" }
     ];
-    const fallbackSources = [
-      { name: "active:is_archived=false", params: "&is_archived=false" },
-      ...primarySources
-    ];
     const byId = new Map();
     let firstError = null;
 
-    await listFromContext(defaultContext, primarySources, byId, (error) => {
-      firstError ??= error;
-    });
+    for (const context of listingContexts) {
+      const before = byId.size;
+      await listFromContext(context, primarySources, byId, (error) => {
+        firstError ??= error;
+      });
+      if (byId.size > before) {
+        log(`Listing context ${context.name} added ${byId.size - before} unique conversation(s).`);
+      }
+    }
 
-    if (byId.size > 0) {
-      log("Default conversation listing returned items; skipping account listing probes.");
-    } else {
-      log("Default conversation listing returned no items; trying account listing probes.");
-      for (const context of fallbackContexts) {
+    if (byId.size === 0) {
+      log("Primary listing sources returned no items; trying narrow active fallback.");
+      const fallbackSources = [{ name: "active:is_archived=false", params: "&is_archived=false" }];
+      for (const context of listingContexts) {
         await listFromContext(context, fallbackSources, byId, (error) => {
           firstError ??= error;
         });
-        if (byId.size > 0) {
-          log(`Account listing probe worked via ${context.name}; skipping remaining listing probes.`);
-          break;
-        }
       }
     }
 
@@ -343,6 +339,34 @@
     return contexts;
   }
 
+  function createListingContexts(accountIds) {
+    const contexts = [{ name: "default", accountId: null, headerName: null, queryName: null }];
+
+    accountIds.forEach((accountId, accountIndex) => {
+      contexts.push({
+        name: `account:${accountIndex + 1}/header:chatgpt-account-id`,
+        accountId,
+        headerName: "chatgpt-account-id",
+        queryName: null
+      });
+      contexts.push({
+        name: `account:${accountIndex + 1}/query:account_id`,
+        accountId,
+        headerName: null,
+        queryName: "account_id"
+      });
+      contexts.push({
+        name: `account:${accountIndex + 1}/path`,
+        accountId,
+        headerName: null,
+        queryName: null,
+        pathScoped: true
+      });
+    });
+
+    return contexts;
+  }
+
   function conversationListUrl(context, offset, sourceParams) {
     if (context.accountId && context.pathScoped) {
       return `/backend-api/accounts/${encodeURIComponent(context.accountId)}/conversations?offset=${offset}&limit=${LIST_LIMIT}&order=updated${sourceParams}`;
@@ -484,7 +508,8 @@
   }
 
   function isLikelyAccountId(id) {
-    return /^(account|org|workspace|team)-[A-Za-z0-9_-]{8,}$/.test(id);
+    return /^(org|workspace|team)-[A-Za-z0-9_-]{8,}$/.test(id) ||
+      (/^account-[A-Za-z0-9_-]{16,}$/.test(id) && /\d/.test(id));
   }
 
   function uniqueValues(values) {
