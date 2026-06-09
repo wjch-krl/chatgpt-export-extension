@@ -55,6 +55,8 @@
     switch (message?.type) {
       case "PING":
         return { ok: true };
+      case "GET_EXPORT_STATE":
+        return { ok: true, state };
       case "START_EXPORT":
         await startExport();
         return { ok: true };

@@ -1,4 +1,5 @@
 const CHATGPT_URL_PATTERN = /^https:\/\/(chatgpt\.com|chat\.openai\.com)\//;
+const STORAGE_KEY = "chatgptExporterState";
 
 let state = idleState();
 let activeTabId = null;
@@ -19,7 +20,7 @@ async function handleMessage(message, sender) {
     case "DOWNLOAD_EXPORT":
       return forwardToContent("DOWNLOAD_EXPORT");
     case "GET_STATE":
-      return { ok: true, state };
+      return getCurrentState();
     case "EXPORT_STATE":
       updateState(message.state, sender.tab?.id);
       return { ok: true };
@@ -49,6 +50,7 @@ async function startExport() {
     canDownload: false,
     fileName: null
   };
+  await persistState();
   broadcastState();
 
   await ensureContentScript(tab.id);
@@ -57,11 +59,12 @@ async function startExport() {
 }
 
 async function forwardToContent(type) {
-  if (!activeTabId) {
+  const tabId = await resolveExportTabId();
+  if (!tabId) {
     return { ok: false, error: "No active export tab." };
   }
 
-  return chrome.tabs.sendMessage(activeTabId, { type });
+  return chrome.tabs.sendMessage(tabId, { type });
 }
 
 async function ensureContentScript(tabId) {
@@ -90,7 +93,66 @@ function updateState(nextState, tabId) {
     },
     log: [...(nextState.log ?? state.log ?? [])].slice(-200)
   };
+  persistState().catch(() => {});
   broadcastState();
+}
+
+async function getCurrentState() {
+  await restoreState();
+
+  const tabId = await resolveExportTabId();
+  if (tabId) {
+    try {
+      const response = await chrome.tabs.sendMessage(tabId, { type: "GET_EXPORT_STATE" });
+      if (response?.state) {
+        updateState(response.state, tabId);
+      }
+    } catch (_error) {
+      // The cached session state is still useful if the content script is unavailable.
+    }
+  }
+
+  return { ok: true, state };
+}
+
+async function resolveExportTabId() {
+  if (activeTabId) {
+    return activeTabId;
+  }
+
+  await restoreState();
+  if (activeTabId) {
+    return activeTabId;
+  }
+
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id && CHATGPT_URL_PATTERN.test(tab.url ?? "")) {
+    activeTabId = tab.id;
+    await persistState();
+    return tab.id;
+  }
+
+  return null;
+}
+
+async function persistState() {
+  await chrome.storage.session.set({
+    [STORAGE_KEY]: {
+      activeTabId,
+      state
+    }
+  });
+}
+
+async function restoreState() {
+  const stored = await chrome.storage.session.get(STORAGE_KEY);
+  const snapshot = stored?.[STORAGE_KEY];
+  if (!snapshot) {
+    return;
+  }
+
+  activeTabId = snapshot.activeTabId ?? activeTabId;
+  state = snapshot.state ?? state;
 }
 
 function broadcastState() {
@@ -116,4 +178,3 @@ function emptyCounts() {
     errors: 0
   };
 }
-
