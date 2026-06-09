@@ -80,6 +80,7 @@ button:disabled {
   opacity: 0.45;
 }
 
+#retry,
 #download {
   grid-column: span 2;
 }
@@ -105,4 +106,3 @@ pre {
   word-break: break-word;
   background: color-mix(in srgb, CanvasText 7%, Canvas);
 }
-

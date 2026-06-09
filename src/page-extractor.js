@@ -43,6 +43,22 @@
           running = false;
         });
     }
+
+    if (event.data.type === "RETRY_FAILED" && !running) {
+      running = true;
+      canceled = false;
+      runRetry(event.data.failures ?? [])
+        .catch((error) => {
+          if (error?.message === "Export canceled.") {
+            send("CANCELED", {});
+            return;
+          }
+          send("FATAL", { error: { phase: "fatal", message: error.message } });
+        })
+        .finally(() => {
+          running = false;
+        });
+    }
   });
 
   async function runExport() {
@@ -80,12 +96,18 @@
           detailFailures.push({
             id,
             title: summary.title ?? null,
+            accountId: summary.__accountId ?? null,
+            accountIds: summary.__accountIds ?? [],
+            listSource: summary.__listSource ?? null,
             message: `Used listing fallback after detail fetch failed: ${error.message}`
           });
         } else {
           detailFailures.push({
             id,
             title: summary.title ?? null,
+            accountId: summary.__accountId ?? null,
+            accountIds: summary.__accountIds ?? [],
+            listSource: summary.__listSource ?? null,
             message: error.message
           });
         }
@@ -129,6 +151,65 @@
     }
 
     stopIfCanceled();
+    send("DONE", {});
+  }
+
+  async function runRetry(failures) {
+    if (!Array.isArray(failures) || failures.length === 0) {
+      throw new Error("No failed conversations were provided for retry.");
+    }
+
+    progress(`Retrying ${failures.length} failed conversation(s)...`, {});
+    const imageTasks = [];
+    const retryFailures = [];
+    let fetchedConversationCount = 0;
+    let processedConversationCount = 0;
+
+    await runPool(failures, DETAIL_CONCURRENCY, async (failure) => {
+      stopIfCanceled();
+      const id = failure.id ?? failure.conversation_id;
+      try {
+        const detail = await fetchConversationDetail(id, failure.accountId, failure.accountIds ?? []);
+        send("CONVERSATION", { conversation: detail });
+        fetchedConversationCount += 1;
+        imageTasks.push(...collectImageTasks(detail));
+      } catch (error) {
+        retryFailures.push({
+          ...failure,
+          message: error.message
+        });
+      } finally {
+        processedConversationCount += 1;
+        progress(`Retried conversation ${processedConversationCount}/${failures.length}; recovered ${fetchedConversationCount}.`, {});
+      }
+    });
+
+    if (retryFailures.length) {
+      sendAggregatedError("conversation", retryFailures, `Could not fetch ${retryFailures.length} conversation detail record(s) after retry.`);
+    }
+
+    const uniqueImageTasks = dedupeImageTasks(imageTasks);
+    progress(`Downloading ${uniqueImageTasks.length} uploaded image asset(s) from retry...`, {});
+    const imageFailures = [];
+    await runPool(uniqueImageTasks, IMAGE_CONCURRENCY, async (task) => {
+      stopIfCanceled();
+      try {
+        const image = await downloadImage(task);
+        if (image) {
+          send("IMAGE", image, image.data ? [image.data] : undefined);
+        }
+      } catch (error) {
+        imageFailures.push({
+          id: task.fileId ?? task.urls?.[0] ?? null,
+          message: error.message
+        });
+      }
+    });
+
+    if (imageFailures.length) {
+      sendAggregatedError("image", imageFailures, `Could not download ${imageFailures.length} uploaded image asset(s) from retry.`);
+    }
+
     send("DONE", {});
   }
 

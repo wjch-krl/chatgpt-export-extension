@@ -17,6 +17,8 @@ async function handleMessage(message, sender) {
       return startExport();
     case "CANCEL_EXPORT":
       return forwardToContent("CANCEL_EXPORT");
+    case "RETRY_FAILED":
+      return forwardToContent("RETRY_FAILED");
     case "DOWNLOAD_EXPORT":
       return forwardToContent("DOWNLOAD_EXPORT");
     case "GET_STATE":
@@ -48,6 +50,7 @@ async function startExport() {
     counts: emptyCounts(),
     log: ["Starting export..."],
     canDownload: false,
+    canRetry: false,
     fileName: null
   };
   await persistState();
@@ -166,6 +169,7 @@ function idleState() {
     counts: emptyCounts(),
     log: [],
     canDownload: false,
+    canRetry: false,
     fileName: null
   };
 }

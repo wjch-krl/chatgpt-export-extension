@@ -13,12 +13,14 @@
   let zipBytes = null;
   let zipUrl = null;
   let fileName = null;
+  let retryFailures = [];
   let state = {
     status: "idle",
     message: "Ready.",
     counts: emptyCounts(),
     log: [],
     canDownload: false,
+    canRetry: false,
     fileName: null
   };
 
@@ -64,6 +66,9 @@
         window.postMessage({ channel: CONTENT_TO_PAGE, type: "CANCEL" }, window.location.origin);
         setState({ status: "canceling", message: "Canceling export..." });
         return { ok: true };
+      case "RETRY_FAILED":
+        await retryFailedConversations();
+        return { ok: true };
       case "DOWNLOAD_EXPORT":
         downloadZip();
         return { ok: true };
@@ -78,12 +83,14 @@
     builder = new exportBuilderModule.ExportBuilder(new Date());
     zipBytes = null;
     fileName = null;
+    retryFailures = [];
     setState({
       status: "running",
       message: "Preparing page extractor...",
       counts: emptyCounts(),
       log: ["Preparing page extractor..."],
       canDownload: false,
+      canRetry: false,
       fileName: null
     });
 
@@ -138,6 +145,7 @@
           message: message.error?.message ?? "Export failed.",
           counts: countBuilder(),
           canDownload: false,
+          canRetry: retryFailures.length > 0,
           fileName: null
         });
         break;
@@ -168,6 +176,7 @@
           errors: builder.getCounts().errors
         },
         canDownload: true,
+        canRetry: retryFailures.length > 0,
         fileName
       });
       appendLog(`Export ready: ${fileName}`);
@@ -194,6 +203,34 @@
     anchor.click();
     anchor.remove();
     appendLog(`Download started: ${fileName}`);
+  }
+
+  async function retryFailedConversations() {
+    if (!builder) {
+      throw new Error("Run an export before retrying failed conversations.");
+    }
+
+    if (retryFailures.length === 0) {
+      throw new Error("There are no failed conversations to retry.");
+    }
+
+    await injectPageExtractor();
+    revokeZipUrl();
+    zipBytes = null;
+    fileName = null;
+    builder.errors = builder.errors.filter((error) => error.phase !== "conversation");
+    const failures = retryFailures;
+    retryFailures = [];
+    setState({
+      status: "running",
+      message: `Retrying ${failures.length} failed conversation(s)...`,
+      counts: countBuilder(),
+      canDownload: false,
+      canRetry: false,
+      fileName: null
+    });
+    appendLog(`Retrying ${failures.length} failed conversation(s)...`);
+    window.postMessage({ channel: CONTENT_TO_PAGE, type: "RETRY_FAILED", failures }, window.location.origin);
   }
 
   async function loadCore() {
@@ -223,12 +260,17 @@
       return;
     }
 
+    if (error?.phase === "conversation" && Array.isArray(error.failures)) {
+      retryFailures = error.failures;
+    }
+
     builder.addError(error);
     setState({
       counts: {
         ...state.counts,
         errors: builder.getCounts().errors
-      }
+      },
+      canRetry: retryFailures.length > 0
     });
     appendLog(`Error: ${error?.message ?? "Unknown error"}`);
   }
@@ -284,12 +326,14 @@
     builder = null;
     zipBytes = null;
     fileName = null;
+    retryFailures = [];
     revokeZipUrl();
     setState({
       status: "idle",
       message: "Export canceled.",
       counts: emptyCounts(),
       canDownload: false,
+      canRetry: false,
       fileName: null
     });
     appendLog("Export canceled.");

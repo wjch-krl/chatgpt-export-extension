@@ -1,6 +1,7 @@
 const statusEl = document.getElementById("status");
 const startButton = document.getElementById("start");
 const cancelButton = document.getElementById("cancel");
+const retryButton = document.getElementById("retry");
 const downloadButton = document.getElementById("download");
 const logEl = document.getElementById("log");
 const countEls = {
@@ -12,6 +13,7 @@ const countEls = {
 
 startButton.addEventListener("click", () => send("START_EXPORT"));
 cancelButton.addEventListener("click", () => send("CANCEL_EXPORT"));
+retryButton.addEventListener("click", () => send("RETRY_FAILED"));
 downloadButton.addEventListener("click", () => send("DOWNLOAD_EXPORT"));
 
 chrome.runtime.onMessage.addListener((message) => {
@@ -49,8 +51,8 @@ function render(state) {
   const isRunning = ["starting", "running", "canceling"].includes(state.status);
   startButton.disabled = isRunning;
   cancelButton.disabled = !isRunning;
+  retryButton.disabled = isRunning || !state.canRetry;
   downloadButton.disabled = !state.canDownload;
   downloadButton.textContent = state.fileName ? "Download zip" : "Download zip";
   logEl.textContent = (state.log ?? []).join("\n");
 }
-
