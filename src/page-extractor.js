@@ -10,6 +10,8 @@
   const DETAIL_CONCURRENCY = 3;
   const IMAGE_CONCURRENCY = 2;
   const MAX_RETRIES = 3;
+  const FETCH_TIMEOUT_MS = 20000;
+  const IMAGE_FETCH_TIMEOUT_MS = 30000;
 
   let canceled = false;
   let running = false;
@@ -61,14 +63,14 @@
     const imageTasks = [];
     const detailFailures = [];
     let fetchedConversationCount = 0;
-    await runPool(detailQueue, DETAIL_CONCURRENCY, async (summary, index) => {
+    let processedConversationCount = 0;
+    await runPool(detailQueue, DETAIL_CONCURRENCY, async (summary) => {
       stopIfCanceled();
       const id = summary.id ?? summary.conversation_id;
       try {
         const detail = await fetchConversationDetail(id, summary.__accountId, summary.__accountIds);
         send("CONVERSATION", { conversation: detail ?? summary });
         fetchedConversationCount += 1;
-        progress(`Fetched conversation ${index + 1}/${detailQueue.length}.`, { fetched: index + 1 });
         imageTasks.push(...collectImageTasks(detail ?? summary));
       } catch (error) {
         if (summary.mapping) {
@@ -87,6 +89,11 @@
             message: error.message
           });
         }
+      } finally {
+        processedConversationCount += 1;
+        progress(`Processed conversation ${processedConversationCount}/${detailQueue.length}; fetched ${fetchedConversationCount}.`, {
+          fetched: fetchedConversationCount
+        });
       }
     });
 
@@ -609,12 +616,12 @@
     return String(url).replace(/\b(?:account|org|workspace|team)-[A-Za-z0-9_-]{8,}\b/g, (match) => redactId(match));
   }
 
-  async function retryFetch(url, init) {
+  async function retryFetch(url, init, timeoutMs = FETCH_TIMEOUT_MS) {
     let lastError = null;
 
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt += 1) {
       try {
-        const response = await fetch(url, init);
+        const response = await fetchWithTimeout(url, init, timeoutMs);
         if (![429, 500, 502, 503, 504].includes(response.status) || attempt === MAX_RETRIES) {
           return response;
         }
@@ -630,6 +637,26 @@
     }
 
     throw lastError ?? new Error(`Unable to fetch ${url}`);
+  }
+
+  async function fetchWithTimeout(url, init, timeoutMs) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      const response = await fetch(url, {
+        ...init,
+        signal: controller.signal
+      });
+      return response;
+    } catch (error) {
+      if (error?.name === "AbortError") {
+        throw new Error(`Timed out after ${timeoutMs} ms for ${redactUrl(url)}`);
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   function extractListItems(page) {
@@ -718,7 +745,7 @@
 
     for (const url of urls) {
       try {
-        const response = await retryFetch(url, { credentials: "include" });
+        const response = await retryFetch(url, { credentials: "include" }, IMAGE_FETCH_TIMEOUT_MS);
         if (!response.ok) {
           throw new Error(`${response.status} ${response.statusText}`);
         }
@@ -730,7 +757,7 @@
           if (!nextUrl) {
             throw new Error("Download endpoint returned JSON without a URL.");
           }
-          const redirected = await retryFetch(nextUrl, { credentials: "include" });
+          const redirected = await retryFetch(nextUrl, { credentials: "include" }, IMAGE_FETCH_TIMEOUT_MS);
           if (!redirected.ok) {
             throw new Error(`${redirected.status} ${redirected.statusText}`);
           }
